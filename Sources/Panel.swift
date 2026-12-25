@@ -12,6 +12,12 @@ final class Model: ObservableObject {
     @Published var providers = [ProviderState(name: "Claude"), ProviderState(name: "Codex")]
     @Published var updated: Date?
     @Published var busy = false
+    /// Show how much is used rather than how much is left. Remembered across launches.
+    @Published var showUsed = UserDefaults.standard.object(forKey: "showUsed") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showUsed, forKey: "showUsed") }
+    }
+
+    func percent(_ left: Double) -> Double { showUsed ? 100 - left : left }
 }
 
 /// Opaque panel with System Settings style cards and Batteries widget style rings.
@@ -27,7 +33,15 @@ struct Panel: View {
                 HStack {
                     Text(p.name).fontWeight(.semibold)
                     Spacer()
-                    Text("Remaining")
+                    Button { model.showUsed.toggle() } label: {
+                        HStack(spacing: 3) {
+                            Text(model.showUsed ? "Used" : "Remaining")
+                            Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).focusable(false)
+                    .help(model.showUsed ? "Show remaining" : "Show used")
                 }
                 .font(.system(size: 11)).foregroundStyle(.secondary)
                 .padding(.leading, 10).padding(.trailing, 14).padding(.top, 4)
@@ -48,7 +62,7 @@ struct Panel: View {
         VStack(spacing: 0) {
             ForEach(Array(p.rows.enumerated()), id: \.element.label) { i, row in
                 if i > 0 { Divider().padding(.leading, 56) }
-                RowView(row: row)
+                RowView(row: row, percent: model.percent(row.left))
             }
             if p.error != nil || p.rows.isEmpty {
                 Text(message(p.error))
@@ -88,6 +102,7 @@ struct Panel: View {
 
 struct RowView: View {
     let row: Row
+    let percent: Double
 
     var title: String {
         let parts = row.label.split(separator: " ", maxSplits: 1).map(String.init)
@@ -115,7 +130,7 @@ struct RowView: View {
         HStack(spacing: 12) {
             ZStack {
                 Circle().stroke(tint.opacity(0.2), lineWidth: 4.5)
-                Circle().trim(from: 0, to: row.left / 100)
+                Circle().trim(from: 0, to: percent / 100)
                     .stroke(tint, style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
@@ -130,7 +145,7 @@ struct RowView: View {
                 .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            Text("\(Int(row.left.rounded()))%")
+            Text("\(Int(percent.rounded()))%")
                 .font(.system(size: 17, weight: .semibold, design: .rounded)).monospacedDigit()
         }
         .padding(.horizontal, 14).padding(.vertical, 9)

@@ -18,7 +18,8 @@ This installs `~/Applications/AIUsageBar.app`, `~/.local/bin/aiusage` and a Laun
 ## Use
 
 The menu bar shows the tightest account-wide limit for each provider. Click it for every
-limit and its reset time. It updates every 5 minutes and on wake; a `!` means the last
+limit and its reset time, and click **Used** / **Remaining** to switch what the numbers
+mean (used by default). It updates every 5 minutes and on wake; a `!` means the last
 update failed and the number is the previous one.
 
 ```sh

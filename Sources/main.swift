@@ -1,5 +1,6 @@
 // Menu bar view of `aiusage --summary`. Build and install with ./install.sh
 import AppKit
+import Combine
 import SwiftUI
 
 struct Usage: Decodable { let rows: [Row]?; let error: String? }
@@ -12,6 +13,7 @@ final class KeyPanel: NSPanel {
 final class App: NSObject, NSApplicationDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let model = Model()
+    var modeWatch: AnyCancellable?
     let panel = KeyPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                          backing: .buffered, defer: true)
     var host: NSHostingView<Panel>!
@@ -34,6 +36,9 @@ final class App: NSObject, NSApplicationDelegate {
         }
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(close), name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        // @Published fires before the value changes, so redraw on the next turn.
+        modeWatch = model.$showUsed.dropFirst().receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.drawTitle() }
         drawTitle()
         refresh()
         let t = Timer(timeInterval: 300, repeats: true) { [weak self] _ in self?.refresh() }
@@ -115,7 +120,7 @@ final class App: NSObject, NSApplicationDelegate {
         let s = NSMutableAttributedString()
         for p in model.providers {
             let left = p.rows.filter { !$0.scoped }.map(\.left).min()
-            let text = (left.map { "\(Int($0.rounded()))%" } ?? "–") + (p.error == nil ? "" : "!")
+            let text = (left.map { "\(Int(model.percent($0).rounded()))%" } ?? "–") + (p.error == nil ? "" : "!")
             var attrs: [NSAttributedString.Key: Any] = [.font: font]
             s.append(NSAttributedString(string: (s.length > 0 ? "   " : "") + p.name + " ", attributes: attrs))
             if let left, left <= 10 { attrs[.foregroundColor] = NSColor.systemRed }
