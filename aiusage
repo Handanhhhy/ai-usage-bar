@@ -1,0 +1,106 @@
+#!/usr/bin/python3
+"""Show remaining Claude and Codex subscription usage.
+
+Read-only: uses the logins Claude Code and Codex already saved, and never
+refreshes tokens. Both endpoints are undocumented and may change.
+"""
+import json, os, subprocess, sys, time
+import urllib.error, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+
+
+def get(url, token, headers):
+    req = urllib.request.Request(url, headers={
+        "Authorization": "Bearer " + token, "User-Agent": "aiusage/1.0", **headers})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.load(r)
+
+
+def claude():
+    p = subprocess.run(["security", "find-generic-password", "-s",
+                        "Claude Code-credentials", "-w"],
+                       capture_output=True, text=True, timeout=30)
+    if p.returncode:
+        raise RuntimeError("no Claude Code login in Keychain; run claude and /login")
+    return get("https://api.anthropic.com/api/oauth/usage",
+               json.loads(p.stdout)["claudeAiOauth"]["accessToken"],
+               {"anthropic-beta": "oauth-2025-04-20"})
+
+
+def codex():
+    home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    with open(os.path.join(home, "auth.json")) as f:
+        t = json.load(f)["tokens"]
+    return get("https://chatgpt.com/backend-api/wham/usage", t["access_token"],
+               {"ChatGPT-Account-Id": t["account_id"]})
+
+
+def span(sec):
+    return f"{round(sec / 86400)}d" if sec >= 86400 else f"{round(sec / 3600)}h"
+
+
+def claude_rows(d):
+    for x in d.get("limits") or []:
+        if x.get("percent") is None or not x.get("resets_at"):
+            continue
+        model = ((x.get("scope") or {}).get("model") or {}).get("display_name")
+        label = {"session": "5h", "weekly": "7d"}.get(x["group"], x["group"])
+        if model:
+            label += " " + model
+        yield label, x["percent"], datetime.fromisoformat(
+            x["resets_at"].replace("Z", "+00:00")).timestamp()
+
+
+def codex_rows(d):
+    limits = [("", d.get("rate_limit"))]
+    for x in d.get("additional_rate_limits") or []:
+        limits.append((" " + (x.get("limit_name") or "other"), x.get("rate_limit")))
+    for suffix, rl in limits:
+        for k in ("primary_window", "secondary_window"):
+            w = (rl or {}).get(k)
+            if w:
+                yield span(w["limit_window_seconds"]) + suffix, w["used_percent"], w["reset_at"]
+
+
+def collect(name, future, rows):
+    """Return {"rows": [...]} or {"error": "..."}."""
+    try:
+        out = [{"label": l, "left": max(0, min(100, 100 - used)), "resets_at": ts,
+                "scoped": " " in l} for l, used, ts in rows(future.result())]
+        return {"rows": out} if out else {"error": "no usage windows in response"}
+    except urllib.error.HTTPError as e:
+        hint = {401: f"login expired; open {name.lower()} once",
+                429: "rate limited; try again later"}.get(e.code, e.reason)
+        return {"error": f"HTTP {e.code} ({hint})"}
+    except Exception as e:
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
+def show(name, result):
+    print(name)
+    if "error" in result:
+        print("  error: " + result["error"])
+    for r in result.get("rows", []):
+        n = round(r["left"] / 5)
+        mins = max(0, int(r["resets_at"] - time.time()) // 60)
+        d, h, m = mins // 1440, mins // 60 % 24, mins % 60
+        eta = f"{d}d{h}h" if d else f"{h}h{m:02d}m"
+        when = datetime.fromtimestamp(r["resets_at"]).strftime("%m-%d %H:%M")
+        print(f"  {r['label']:<12} {'█' * n}{'░' * (20 - n)} {r['left']:3.0f}% left"
+              f"   resets in {eta} ({when})")
+
+
+with ThreadPoolExecutor() as ex:
+    a, b = ex.submit(claude), ex.submit(codex)
+    if "--json" in sys.argv[1:]:  # raw responses
+        print(json.dumps({"claude": a.result(), "codex": b.result()}, indent=2))
+        sys.exit()
+    results = {"Claude": collect("Claude", a, claude_rows),
+               "Codex": collect("Codex", b, codex_rows)}
+if "--summary" in sys.argv[1:]:  # read by AIUsageBar.app
+    print(json.dumps(results))
+else:
+    for name, result in results.items():
+        show(name, result)
+sys.exit(any("error" in r for r in results.values()))
